@@ -62,17 +62,31 @@ object TargetScanner {
     }
 
     /** 在全部文本域中查找，返回命中的起止位置。 */
-    fun findMatches(fields: List<FieldSnapshot>, query: String, caseSensitive: Boolean): List<Match> {
-        val hits = TextLogic.findInTexts(fields.map { it.text }, query, caseSensitive)
+    fun findMatches(
+        fields: List<FieldSnapshot>,
+        query: String,
+        caseSensitive: Boolean,
+        useRegex: Boolean = false
+    ): List<Match> {
+        val hits = TextLogic.findInTexts(fields.map { it.text }, query, caseSensitive, useRegex)
         return hits.map { Match(it.textIndex, it.start, it.end) }
     }
 
     /** 计算替换后的整段文本（保留未命中部分原样）。 */
-    fun replaceAll(text: String, query: String, replacement: String, caseSensitive: Boolean): String =
-        TextLogic.replaceAll(text, query, replacement, caseSensitive)
+    fun replaceAll(
+        text: String,
+        query: String,
+        replacement: String,
+        caseSensitive: Boolean,
+        useRegex: Boolean = false
+    ): String = TextLogic.replaceAll(text, query, replacement, caseSensitive, useRegex)
 
-    fun contains(text: String, query: String, caseSensitive: Boolean): Boolean =
-        TextLogic.contains(text, query, caseSensitive)
+    fun contains(
+        text: String,
+        query: String,
+        caseSensitive: Boolean,
+        useRegex: Boolean = false
+    ): Boolean = TextLogic.contains(text, query, caseSensitive, useRegex)
 
     /** 生成带上下文和精确高亮区间的摘要片段。 */
     fun snippetWithHighlight(text: String, start: Int, end: Int, radius: Int = 18): TextLogic.SnippetResult =

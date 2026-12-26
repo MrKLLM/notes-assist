@@ -81,9 +81,61 @@ class TemplateStore(context: Context) {
         return item
     }
 
+    fun update(id: String, name: String, content: String): Boolean {
+        if (content.isEmpty()) return false
+        val current = ArrayList(list())
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        val cleanName = name.trim().ifEmpty { current[idx].name }
+        current[idx] = current[idx].copy(name = cleanName, content = content)
+        writeAll(current)
+        return true
+    }
+
     fun delete(id: String) {
         val updated = list().filterNot { it.id == id }
         writeAll(updated)
+    }
+
+    fun exportJson(): String {
+        val arr = JSONArray()
+        for (item in list()) {
+            val obj = JSONObject()
+            obj.put("id", item.id)
+            obj.put("name", item.name)
+            obj.put("content", item.content)
+            arr.put(obj)
+        }
+        return arr.toString(2)
+    }
+
+    /** 从 JSON 数组导入模板（合并追加，返回成功导入条数；格式错误返回 -1）。 */
+    fun importJson(raw: String): Int {
+        return try {
+            val arr = JSONArray(raw.trim())
+            val existing = ArrayList(list())
+            var imported = 0
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val content = obj.optString("content")
+                if (content.isEmpty()) continue
+                val name = obj.optString("name").trim().ifEmpty { "导入模板 ${existing.size + 1}" }
+                val dupIdx = existing.indexOfFirst { it.name == name && it.content == content }
+                if (dupIdx >= 0) continue
+                existing.add(
+                    NoteTemplate(
+                        id = "tpl_imp_${System.currentTimeMillis()}_$i",
+                        name = name,
+                        content = content
+                    )
+                )
+                imported++
+            }
+            if (imported > 0) writeAll(existing)
+            imported
+        } catch (_: Throwable) {
+            -1
+        }
     }
 
     fun resetDefaults() {

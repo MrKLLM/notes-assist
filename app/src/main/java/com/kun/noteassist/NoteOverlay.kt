@@ -28,20 +28,21 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import kotlin.math.abs
 import kotlin.math.max
 
 /**
  * 贴边半透明悬浮球 + 可调节/迷你条/半透明双标签面板（查找替换 / 模板排版）。
- * v2.2 改进：
- * 1. 重新分配按键权重：最常用的「查找」「上一个」「下一个」改为大号主按钮行，替换/撤销/隐列表退居次要小按钮行；
- * 2. 迷你条模式下「↑」「↓」加宽，单手点按更顺手；
- * 3. 输入框去掉原生过长的黑下划线，改用轻盈的圆角底框；
- * 4. 面板展开时隐藏「查」悬浮球，支持背景不透明度与列表高度调节并记忆。
+ * v2.4.0 重构与增强：
+ * - 拆分悬浮球（FloatingBallController）与文本写回（TextWriter），统一剪贴板降级与校验；
+ * - 15 步撤销栈（UndoStack），支持批量替换与跨多次撤销；
+ * - 支持正则表达式匹配、最近搜索历史芯片、当前命中项高亮与自动滚动；
+ * - 修复「替换当前」后光标跳回第 1 处的问题；全部替换增加两步确认；
+ * - 模板支持在线编辑、JSON 导出到剪贴板与从剪贴板导入。
  */
 class NoteOverlay(private val service: NotesAccessibilityService) {
 
@@ -52,16 +53,17 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         private const val KEY_PANEL_Y = "panel_y_px"
         private const val DEFAULT_ALPHA_PCT = 84
         private const val DEFAULT_LIST_HEIGHT_DP = 96
+        private const val CONFIRM_REPLACE_ALL_MS = 3500L
     }
 
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val templateStore = TemplateStore(service)
+    private val historyStore = SearchHistoryStore(service)
+    private val textWriter = TextWriter(service, mainHandler)
+    private val undoStack = UndoStack(maxSize = 15)
     private val prefs = service.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    private var ball: TextView? = null
-    private var ballParams: WindowManager.LayoutParams? = null
-    private val dimBallRunnable = Runnable { dimAndTuckBall() }
+    private val ballController = FloatingBallController(service, wm, mainHandler) { togglePanel() }
 
     private var panelRoot: FrameLayout? = null
     private var panelCard: LinearLayout? = null
@@ -84,11 +86,28 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
     private var inputFind: EditText? = null
     private var inputReplace: EditText? = null
     private var caseBox: CheckBox? = null
+    private var regexBox: CheckBox? = null
+    private var historyScroll: HorizontalScrollView? = null
+    private var historyBox: LinearLayout? = null
+    private var replaceAllBtn: TextView? = null
+    private var undoFindBtn: TextView? = null
+    private var undoTplBtn: TextView? = null
     private var statusView: TextView? = null
     private var findScroll: ScrollView? = null
     private var listBox: LinearLayout? = null
     private var tplScroll: ScrollView? = null
     private var tplListBox: LinearLayout? = null
+
+    private var tplEditBox: LinearLayout? = null
+    private var tplEditName: EditText? = null
+    private var tplEditContent: EditText? = null
+    private var editingTplId: String? = null
+
+    private var pendingReplaceAllKey: String? = null
+    private val resetReplaceAllRunnable = Runnable {
+        pendingReplaceAllKey = null
+        replaceAllBtn?.text = "全替"
+    }
 
     private var alphaPct: Int = prefs.getInt(KEY_ALPHA_PCT, DEFAULT_ALPHA_PCT).coerceIn(35, 100)
     private var listHeightDp: Int = prefs.getInt(KEY_LIST_HEIGHT_DP, DEFAULT_LIST_HEIGHT_DP).coerceIn(0, 220)
@@ -97,8 +116,6 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
     private var matches: List<TargetScanner.Match> = emptyList()
     private var activeQuery: String = ""
     private var cursor: Int = -1
-
-    private var lastUndo: List<Pair<AccessibilityNodeInfo, String>> = emptyList()
 
     // ---------------- 基础工具 ----------------
 
@@ -152,153 +169,16 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         updateMiniStatus()
     }
 
-    // ---------------- 贴边半透明悬浮球 ----------------
+    // ---------------- 贴边半透明悬浮球（委托给 FloatingBallController） ----------------
 
-    fun isBallShown(): Boolean = ball != null
+    fun isBallShown(): Boolean = ballController.isShown()
 
     fun showBall() {
-        if (ball != null) {
-            if (panelRoot == null) {
-                ball?.visibility = View.VISIBLE
-                wakeBall()
-                scheduleDimBall()
-            }
-            return
-        }
-        val size = dp(46)
-        val view = TextView(service).apply {
-            text = "查"
-            setTextColor(Color.WHITE)
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xFF1E88E5.toInt())
-                setStroke(dp(2), 0x88FFFFFF.toInt())
-            }
-            contentDescription = "笔记助手"
-        }
-
-        val lp = WindowManager.LayoutParams(
-            size,
-            size,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth() - size).coerceAtLeast(0)
-            y = (screenHeight() / 3).coerceAtLeast(0)
-        }
-
-        var downX = 0f
-        var downY = 0f
-        var startX = 0
-        var startY = 0
-        var dragging = false
-
-        view.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    wakeBall()
-                    downX = event.rawX
-                    downY = event.rawY
-                    startX = lp.x
-                    startY = lp.y
-                    dragging = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) dragging = true
-                    lp.x = (startX + dx).toInt().coerceIn(0, (screenWidth() - size).coerceAtLeast(0))
-                    lp.y = (startY + dy).toInt().coerceIn(dp(24), (screenHeight() - size - dp(24)).coerceAtLeast(dp(24)))
-                    try {
-                        wm.updateViewLayout(v, lp)
-                    } catch (_: Throwable) {
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!dragging) {
-                        togglePanel()
-                    } else {
-                        val mid = screenWidth() / 2
-                        lp.x = if (lp.x + size / 2 < mid) 0 else (screenWidth() - size).coerceAtLeast(0)
-                        try {
-                            wm.updateViewLayout(v, lp)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                    scheduleDimBall()
-                    true
-                }
-                else -> false
-            }
-        }
-
-        try {
-            wm.addView(view, lp)
-        } catch (_: Throwable) {
-            return
-        }
-        ball = view
-        ballParams = lp
-        if (panelRoot != null) {
-            view.visibility = View.GONE
-        } else {
-            scheduleDimBall()
-        }
-    }
-
-    private fun wakeBall() {
-        mainHandler.removeCallbacks(dimBallRunnable)
-        val v = ball ?: return
-        val lp = ballParams ?: return
-        v.alpha = 1.0f
-        val size = lp.width
-        val maxX = (screenWidth() - size).coerceAtLeast(0)
-        if (lp.x < 0) lp.x = 0
-        if (lp.x > maxX) lp.x = maxX
-        try {
-            wm.updateViewLayout(v, lp)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun scheduleDimBall() {
-        mainHandler.removeCallbacks(dimBallRunnable)
-        if (panelRoot == null) {
-            mainHandler.postDelayed(dimBallRunnable, 2400L)
-        }
-    }
-
-    private fun dimAndTuckBall() {
-        if (panelRoot != null) return
-        val v = ball ?: return
-        val lp = ballParams ?: return
-        v.alpha = 0.42f
-        val size = lp.width
-        val tuck = size / 3
-        val mid = screenWidth() / 2
-        lp.x = if (lp.x + size / 2 < mid) -tuck else screenWidth() - size + tuck
-        try {
-            wm.updateViewLayout(v, lp)
-        } catch (_: Throwable) {
-        }
+        ballController.show()
     }
 
     fun hideBall() {
-        mainHandler.removeCallbacks(dimBallRunnable)
-        val view = ball ?: return
-        try {
-            wm.removeView(view)
-        } catch (_: Throwable) {
-        }
-        ball = null
-        ballParams = null
+        ballController.hide()
     }
 
     // ---------------- 面板 ----------------
@@ -308,12 +188,13 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
     }
 
     fun showPanel() {
-        mainHandler.removeCallbacks(dimBallRunnable)
-        ball?.visibility = View.GONE
+        ballController.setHiddenForPanel(true)
         if (panelRoot == null) buildPanel()
         setMiniMode(false)
         switchTab(activeTab)
         applyAppearance()
+        refreshUndoLabels()
+        renderHistoryChips()
         refreshHint()
         renderTemplates()
     }
@@ -326,6 +207,8 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             wm.removeView(view)
         } catch (_: Throwable) {
         }
+        mainHandler.removeCallbacks(resetReplaceAllRunnable)
+        pendingReplaceAllKey = null
         panelRoot = null
         panelCard = null
         panelParams = null
@@ -341,16 +224,22 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         inputFind = null
         inputReplace = null
         caseBox = null
+        regexBox = null
+        historyScroll = null
+        historyBox = null
+        replaceAllBtn = null
+        undoFindBtn = null
+        undoTplBtn = null
         statusView = null
         findScroll = null
         listBox = null
         tplScroll = null
         tplListBox = null
-        if (ball != null) {
-            ball?.visibility = View.VISIBLE
-            wakeBall()
-            scheduleDimBall()
-        }
+        tplEditBox = null
+        tplEditName = null
+        tplEditContent = null
+        editingTplId = null
+        ballController.setHiddenForPanel(false)
     }
 
     private fun setMiniMode(enable: Boolean) {
@@ -616,7 +505,7 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         // -------- Tab 0: 合理权重布局（主按钮大，次按钮小） --------
         val findBox = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
 
-        // 输入行 1：查找词（轻盈圆角框，无刺眼长黑线）+ 区分大小写
+        // 输入行 1：查找词（轻盈圆角框，无刺眼长黑线）+ 区分大小写 + 正则
         val findRow = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -631,12 +520,36 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         )
         caseBox = CheckBox(service).apply {
             text = "Aa"
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(0xFF455A64.toInt())
             setPadding(0, 0, dp(2), 0)
         }
         findRow.addView(caseBox)
+        regexBox = CheckBox(service).apply {
+            text = ".*"
+            textSize = 10.5f
+            setTextColor(0xFF455A64.toInt())
+            setPadding(0, 0, dp(2), 0)
+        }
+        findRow.addView(regexBox)
         findBox.addView(findRow)
+
+        // 最近搜索历史芯片行
+        historyBox = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        historyScroll = HorizontalScrollView(service).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(historyBox)
+        }
+        findBox.addView(
+            historyScroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(3)
+            }
+        )
 
         // 输入行 2：替换为（留空即删除）
         inputReplace = buildInput("替换为（留空则删除）")
@@ -659,8 +572,10 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             orientation = LinearLayout.HORIZONTAL
         }
         secondaryRow.addView(buildSecondaryBtn("替当前") { replaceCurrent() }, secondaryWeightParams())
-        secondaryRow.addView(buildSecondaryBtn("全替") { replaceAllFields() }, secondaryWeightParams())
-        secondaryRow.addView(buildSecondaryBtn("撤销") { undoLast() }, secondaryWeightParams())
+        replaceAllBtn = buildSecondaryBtn("全替") { replaceAllFields() }
+        secondaryRow.addView(replaceAllBtn, secondaryWeightParams())
+        undoFindBtn = buildSecondaryBtn("撤销") { undoLast() }
+        secondaryRow.addView(undoFindBtn, secondaryWeightParams())
         secondaryRow.addView(buildSecondaryBtn("隐列表") {
             listHeightDp = if (listHeightDp == 0) DEFAULT_LIST_HEIGHT_DP else 0
             prefs.edit().putInt(KEY_LIST_HEIGHT_DP, listHeightDp).apply()
@@ -703,10 +618,45 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         })
 
         val toolRow = LinearLayout(service).apply { orientation = LinearLayout.HORIZONTAL }
-        toolRow.addView(buildSecondaryBtn("抓当前存模板") { captureCurrentAsTemplate() }, secondaryWeightParams())
-        toolRow.addView(buildSecondaryBtn("撤销") { undoLast() }, secondaryWeightParams())
-        toolRow.addView(buildSecondaryBtn("节点调试") { dumpNodesToClipboard() }, secondaryWeightParams())
+        toolRow.addView(buildSecondaryBtn("抓当前") { captureCurrentAsTemplate() }, secondaryWeightParams())
+        undoTplBtn = buildSecondaryBtn("撤销") { undoLast() }
+        toolRow.addView(undoTplBtn, secondaryWeightParams())
+        toolRow.addView(buildSecondaryBtn("导出") { exportTemplatesToClipboard() }, secondaryWeightParams())
+        toolRow.addView(buildSecondaryBtn("导入") { importTemplatesFromClipboard() }, secondaryWeightParams())
+        toolRow.addView(buildSecondaryBtn("节点") { dumpNodesToClipboard() }, secondaryWeightParams())
         tplBox.addView(toolRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(4)
+        })
+
+        // 内联模板编辑区
+        val editBox = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(0xFFF1F5F9.toInt())
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), 0xFFCBD5E1.toInt())
+            }
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        tplEditName = buildInput("模板名称")
+        tplEditContent = buildInput("模板内容").apply {
+            isSingleLine = false
+            maxLines = 4
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
+        }
+        val editBtns = LinearLayout(service).apply { orientation = LinearLayout.HORIZONTAL }
+        editBtns.addView(buildSecondaryBtn("保存修改") { saveTemplateEdit() }, secondaryWeightParams())
+        editBtns.addView(buildSecondaryBtn("取消") { closeTemplateEditor() }, secondaryWeightParams())
+        editBox.addView(tplEditName)
+        editBox.addView(tplEditContent, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(3)
+            bottomMargin = dp(4)
+        })
+        editBox.addView(editBtns)
+        tplEditBox = editBox
+        tplBox.addView(editBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(4)
         })
 
@@ -929,14 +879,70 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         }
     }
 
-    private fun doSearch() {
+    private fun refreshUndoLabels() {
+        val label = if (undoStack.isEmpty()) "撤销" else "撤销(${undoStack.size()})"
+        undoFindBtn?.text = label
+        undoTplBtn?.text = label
+    }
+
+    private fun renderHistoryChips() {
+        val box = historyBox ?: return
+        val scroll = historyScroll ?: return
+        box.removeAllViews()
+        val items = historyStore.list()
+        if (items.isEmpty()) {
+            scroll.visibility = View.GONE
+            return
+        }
+        scroll.visibility = View.VISIBLE
+        for (q in items) {
+            val chip = TextView(service).apply {
+                text = if (q.length > 8) q.take(8) + "…" else q
+                textSize = 10.5f
+                setTextColor(0xFF1565C0.toInt())
+                background = GradientDrawable().apply {
+                    setColor(0xFFE3F2FD.toInt())
+                    cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), 0xFFBBDEFB.toInt())
+                }
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(4) }
+                setOnClickListener {
+                    inputFind?.setText(q)
+                    doSearch()
+                }
+            }
+            box.addView(chip)
+        }
+        val clearBtn = TextView(service).apply {
+            text = "清空"
+            textSize = 10f
+            setTextColor(0xFF90A4AE.toInt())
+            setPadding(dp(4), dp(2), dp(6), dp(2))
+            setOnClickListener {
+                historyStore.clear()
+                renderHistoryChips()
+            }
+        }
+        box.addView(clearBtn)
+    }
+
+    private fun doSearch(keepCursorAt: Int = 0) {
         val q = inputFind?.text?.toString().orEmpty().trim()
-        if (q.isEmpty()) {
-            setStatus("请先输入查找词")
+        val useRegex = regexBox?.isChecked == true
+        val err = TextLogic.validateQuery(q, useRegex)
+        if (err != null) {
+            setStatus(err)
             return
         }
         hideKeyboard()
         setPanelFocusable(false)
+
+        historyStore.record(q)
+        renderHistoryChips()
 
         val caseSensitive = caseBox?.isChecked == true
         fields = TargetScanner.collect(service.targetRoots())
@@ -950,12 +956,13 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             return
         }
 
-        matches = TargetScanner.findMatches(fields, q, caseSensitive)
-        renderMatches()
+        matches = TargetScanner.findMatches(fields, q, caseSensitive, useRegex)
         if (matches.isEmpty()) {
+            renderMatches()
             setStatus("未找到「$q」")
         } else {
-            jumpTo(matches[0], 0)
+            val targetIdx = keepCursorAt.coerceIn(0, matches.lastIndex)
+            jumpTo(matches[targetIdx], targetIdx)
         }
     }
 
@@ -973,12 +980,14 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             return
         }
 
+        var activeItemView: View? = null
         val limit = minOf(matches.size, 60)
         for (i in 0 until limit) {
             val match = matches[i]
             val field = fields.getOrNull(match.fieldIndex) ?: continue
+            val isCurrent = i == cursor
             val snip = TargetScanner.snippetWithHighlight(field.text, match.start, match.end, radius = 14)
-            val prefix = "${i + 1}. "
+            val prefix = if (isCurrent) "▸ ${i + 1}. " else "${i + 1}. "
             val spannable = SpannableString(prefix + snip.text)
             val hlStart = (prefix.length + snip.matchStart).coerceIn(0, spannable.length)
             val hlEnd = (prefix.length + snip.matchEnd).coerceIn(hlStart, spannable.length)
@@ -989,10 +998,17 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             val item = TextView(service).apply {
                 text = spannable
                 textSize = 11.5f
-                setTextColor(0xFF263238.toInt())
+                setTextColor(if (isCurrent) 0xFF0D47A1.toInt() else 0xFF263238.toInt())
+                background = if (isCurrent) {
+                    GradientDrawable().apply {
+                        setColor(0xFFE3F2FD.toInt())
+                        cornerRadius = dp(5).toFloat()
+                    }
+                } else null
                 setPadding(dp(6), dp(5), dp(6), dp(5))
                 setOnClickListener { jumpTo(match, i) }
             }
+            if (isCurrent) activeItemView = item
             box.addView(item)
         }
 
@@ -1004,6 +1020,14 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
                 setPadding(dp(6), dp(4), dp(6), dp(4))
             }
             box.addView(more)
+        }
+
+        if (activeItemView != null) {
+            val targetView = activeItemView
+            findScroll?.post {
+                val targetY = (targetView.top - dp(12)).coerceAtLeast(0)
+                findScroll?.smoothScrollTo(0, targetY)
+            }
         }
     }
 
@@ -1018,6 +1042,7 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
 
     private fun jumpTo(match: TargetScanner.Match, index: Int) {
         cursor = index
+        renderMatches()
         val field = fields.getOrNull(match.fieldIndex) ?: return
         if (!field.editable) {
             setStatus("第 ${index + 1}/${matches.size} 处：只读文本")
@@ -1029,7 +1054,6 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         mainHandler.postDelayed({
             val node = field.node
             node.refresh()
-            // 先把目标编辑块滚进屏幕并聚焦，确保小米笔记执行 bringPointIntoView 自动滚到命中行
             node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             mainHandler.postDelayed({
@@ -1047,7 +1071,7 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         }, 55L)
     }
 
-    // ---------------- 替换与撤销 ----------------
+    // ---------------- 替换与多步撤销 ----------------
 
     private fun replaceCurrent() {
         if (matches.isEmpty()) {
@@ -1063,12 +1087,20 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         }
         val replacement = inputReplace?.text?.toString().orEmpty()
         val newText = field.text.substring(0, match.start) + replacement + field.text.substring(match.end)
-        lastUndo = listOf(field.node to field.text)
+        val entry = UndoStack.UndoEntry(
+            backups = listOf(UndoStack.FieldBackup(match.fieldIndex, field.text, newText)),
+            label = "替当前"
+        )
 
         hideKeyboard()
         setPanelFocusable(false)
-        applyTextAsync(field.node, field.text.length, newText) { submitted, verified ->
-            doSearch()
+        textWriter.applyTextAsync(field.node, field.text.length, newText) { submitted, verified ->
+            if (submitted) {
+                undoStack.push(entry)
+                refreshUndoLabels()
+            }
+            // 修复：重新查找后尽量留在原索引位置，不再跳回第 1 处
+            doSearch(keepCursorAt = index)
             when {
                 verified -> setStatus("已替第 ${index + 1} 处，剩 ${matches.size} 处")
                 submitted -> setStatus("已提交替换，请确认正文")
@@ -1079,8 +1111,10 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
 
     private fun replaceAllFields() {
         val q = inputFind?.text?.toString().orEmpty().trim()
-        if (q.isEmpty()) {
-            doSearch()
+        val useRegex = regexBox?.isChecked == true
+        val err = TextLogic.validateQuery(q, useRegex)
+        if (err != null) {
+            setStatus(err)
             return
         }
         activeQuery = q
@@ -1092,52 +1126,89 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             return
         }
 
-        val targets = fields.filter { it.editable && TargetScanner.contains(it.text, q, caseSensitive) }
+        val targets = fields.mapIndexedNotNull { idx, f ->
+            if (f.editable && TargetScanner.contains(f.text, q, caseSensitive, useRegex)) idx to f else null
+        }
         if (targets.isEmpty()) {
             setStatus("没有「$q」可替换")
             return
         }
 
-        lastUndo = targets.map { it.node to it.text }
+        val totalHits = TargetScanner.findMatches(targets.map { it.second }, q, caseSensitive, useRegex).size
+        val confirmKey = "$q|$caseSensitive|$useRegex|$replacement|$totalHits"
+        if (pendingReplaceAllKey != confirmKey) {
+            pendingReplaceAllKey = confirmKey
+            replaceAllBtn?.text = "确认替$totalHits"
+            mainHandler.removeCallbacks(resetReplaceAllRunnable)
+            mainHandler.postDelayed(resetReplaceAllRunnable, CONFIRM_REPLACE_ALL_MS)
+            setStatus("共命中 $totalHits 处（${targets.size} 个区域），3.5 秒内再点一次确认全替")
+            return
+        }
+
+        mainHandler.removeCallbacks(resetReplaceAllRunnable)
+        pendingReplaceAllKey = null
+        replaceAllBtn?.text = "全替"
+
+        val backups = ArrayList<UndoStack.FieldBackup>()
+        val tasks = ArrayList<TextWriter.WriteTask>()
+        for ((idx, field) in targets) {
+            val newText = TargetScanner.replaceAll(field.text, q, replacement, caseSensitive, useRegex)
+            if (newText != field.text) {
+                backups.add(UndoStack.FieldBackup(idx, field.text, newText))
+                tasks.add(TextWriter.WriteTask(field.node, field.text.length, newText))
+            }
+        }
+        if (tasks.isEmpty()) {
+            setStatus("无需替换")
+            return
+        }
+
         hideKeyboard()
         setPanelFocusable(false)
-
-        mainHandler.postDelayed({
-            var done = 0
-            var rejected = 0
-            for (field in targets) {
-                val newText = TargetScanner.replaceAll(field.text, q, replacement, caseSensitive)
-                if (applyTextDirect(field.node, newText)) done++ else rejected++
+        textWriter.applyBatchAsync(tasks) { succeeded, verified, failed ->
+            if (succeeded > 0) {
+                undoStack.push(UndoStack.UndoEntry(backups, "全替($totalHits)"))
+                refreshUndoLabels()
             }
             matches = emptyList()
+            cursor = -1
             renderMatches()
             when {
-                rejected > 0 -> setStatus("已替 $done 处，$rejected 处被拒")
-                else -> setStatus("已在 $done 处完成全部替换")
+                failed > 0 -> setStatus("已替 $succeeded 处（校验 $verified），$failed 处失败")
+                else -> setStatus("已全部替换 $totalHits 处（校验 $verified/${tasks.size}，可撤销）")
             }
-        }, 60L)
+        }
     }
 
     private fun undoLast() {
-        val backup = lastUndo
-        if (backup.isEmpty()) {
+        val entry = undoStack.pop()
+        refreshUndoLabels()
+        if (entry == null) {
             setStatus("没有可撤销的操作")
+            return
+        }
+        val freshFields = TargetScanner.collect(service.targetRoots(), includeEmptyEditable = true)
+        val tasks = ArrayList<TextWriter.WriteTask>()
+        for (bk in entry.backups) {
+            val matched = freshFields.firstOrNull { it.editable && it.text == bk.newText }
+                ?: freshFields.getOrNull(bk.fieldIndex)?.takeIf { it.editable }
+            if (matched != null) {
+                tasks.add(TextWriter.WriteTask(matched.node, matched.text.length, bk.oldText))
+            }
+        }
+        if (tasks.isEmpty()) {
+            setStatus("撤销失败：未找到对应编辑区域")
             return
         }
         hideKeyboard()
         setPanelFocusable(false)
-        mainHandler.postDelayed({
-            var restored = 0
-            for ((node, oldText) in backup) {
-                if (applyTextDirect(node, oldText)) restored++
+        textWriter.applyBatchAsync(tasks) { succeeded, verified, failed ->
+            when {
+                failed > 0 -> setStatus("已撤销 $succeeded 处（校验 $verified），$failed 处失败")
+                succeeded > 0 -> setStatus("已撤销「${entry.label}」（剩 ${undoStack.size()} 步可撤）")
+                else -> setStatus("撤销失败，请用笔记自带撤销")
             }
-            if (restored > 0) {
-                lastUndo = emptyList()
-                setStatus("已撤销上次修改")
-            } else {
-                setStatus("撤销失败，请用笔记自带撤销")
-            }
-        }, 60L)
+        }
     }
 
     // ---------------- 模板与快捷排版 ----------------
@@ -1163,10 +1234,14 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             setStatus("当前文本无需改动")
             return
         }
-        lastUndo = listOf(target.node to target.text)
+        val entry = UndoStack.UndoEntry(listOf(UndoStack.FieldBackup(0, target.text, newText)), "排版")
         hideKeyboard()
         setPanelFocusable(false)
-        applyTextAsync(target.node, target.text.length, newText) { submitted, verified ->
+        textWriter.applyTextAsync(target.node, target.text.length, newText) { submitted, verified ->
+            if (submitted) {
+                undoStack.push(entry)
+                refreshUndoLabels()
+            }
             setStatus(
                 when {
                     verified -> "排版已应用（可点撤销）"
@@ -1188,10 +1263,14 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         } else {
             target.text.trimEnd('\n') + "\n" + TextLogic.smartDivider(target.text) + "\n" + tpl.content
         }
-        lastUndo = listOf(target.node to target.text)
+        val entry = UndoStack.UndoEntry(listOf(UndoStack.FieldBackup(0, target.text, newText)), "模板")
         hideKeyboard()
         setPanelFocusable(false)
-        applyTextAsync(target.node, target.text.length, newText) { submitted, verified ->
+        textWriter.applyTextAsync(target.node, target.text.length, newText) { submitted, verified ->
+            if (submitted) {
+                undoStack.push(entry)
+                refreshUndoLabels()
+            }
             setStatus(
                 when {
                     verified -> "已${if (overwrite) "覆盖" else "插入"}「${tpl.name}」"
@@ -1199,6 +1278,71 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
                     else -> "插入失败，请先点击正文再试"
                 }
             )
+        }
+    }
+
+    private fun openTemplateEditor(tpl: TemplateStore.NoteTemplate) {
+        editingTplId = tpl.id
+        tplEditName?.setText(tpl.name)
+        tplEditContent?.setText(tpl.content)
+        tplEditBox?.visibility = View.VISIBLE
+        setStatus("正在编辑「${tpl.name}」")
+    }
+
+    private fun closeTemplateEditor() {
+        editingTplId = null
+        tplEditBox?.visibility = View.GONE
+        hideKeyboard()
+        setPanelFocusable(false)
+    }
+
+    private fun saveTemplateEdit() {
+        val id = editingTplId ?: return
+        val name = tplEditName?.text?.toString().orEmpty().trim()
+        val content = tplEditContent?.text?.toString().orEmpty()
+        if (content.isEmpty()) {
+            setStatus("模板内容不能为空")
+            return
+        }
+        if (templateStore.update(id, name, content)) {
+            renderTemplates()
+            closeTemplateEditor()
+            setStatus("已保存模板修改")
+        } else {
+            setStatus("保存失败")
+        }
+    }
+
+    private fun exportTemplatesToClipboard() {
+        try {
+            val json = templateStore.exportJson()
+            val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("notes-assist-templates", json))
+            setStatus("已导出 ${templateStore.list().size} 条模板 JSON 到剪贴板")
+        } catch (_: Throwable) {
+            setStatus("导出失败")
+        }
+    }
+
+    private fun importTemplatesFromClipboard() {
+        try {
+            val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val raw = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+            if (raw.isBlank()) {
+                setStatus("剪贴板为空，请先复制模板 JSON")
+                return
+            }
+            val count = templateStore.importJson(raw)
+            when {
+                count < 0 -> setStatus("导入失败：剪贴板不是合法模板 JSON")
+                count == 0 -> setStatus("没有新增模板（可能已存在）")
+                else -> {
+                    renderTemplates()
+                    setStatus("已成功导入 $count 条新模板")
+                }
+            }
+        } catch (_: Throwable) {
+            setStatus("读取剪贴板失败")
         }
     }
 
@@ -1237,7 +1381,7 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
         val list = templateStore.list()
         if (list.isEmpty()) {
             val empty = TextView(service).apply {
-                text = "暂无模板，点「抓当前存模板」添加"
+                text = "暂无模板，点「抓当前」或「导入」添加"
                 textSize = 11.5f
                 setTextColor(0xFF9E9E9E.toInt())
                 setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -1251,7 +1395,7 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(6), dp(4), dp(6), dp(4))
             }
-            val preview = tpl.content.replace("\n", " / ").take(20)
+            val preview = tpl.content.replace("\n", " / ").take(16)
             val info = TextView(service).apply {
                 text = "${tpl.name}  $preview"
                 textSize = 11.5f
@@ -1262,6 +1406,7 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(buildMiniBtn("插入", 0xFF1976D2.toInt()) { insertTemplate(tpl, overwrite = false) })
             row.addView(buildMiniBtn("覆盖", 0xFF455A64.toInt()) { insertTemplate(tpl, overwrite = true) })
+            row.addView(buildMiniBtn("编", 0xFF7B1FA2.toInt()) { openTemplateEditor(tpl) })
             row.addView(buildMiniBtn("删", 0xFFD32F2F.toInt()) {
                 templateStore.delete(tpl.id)
                 renderTemplates()
@@ -1277,63 +1422,8 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(color)
-            setPadding(dp(6), dp(4), dp(4), dp(4))
+            setPadding(dp(5), dp(4), dp(4), dp(4))
             setOnClickListener { onClick() }
         }
-    }
-
-    // ---------------- 文本写回（含焦点释放与剪贴板恢复） ----------------
-
-    private fun applyTextDirect(node: AccessibilityNodeInfo, newText: String): Boolean {
-        node.refresh()
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
-        }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    private fun applyTextAsync(
-        node: AccessibilityNodeInfo,
-        oldLength: Int,
-        newText: String,
-        onDone: (submitted: Boolean, verified: Boolean) -> Unit
-    ) {
-        mainHandler.postDelayed({
-            if (applyTextDirect(node, newText)) {
-                mainHandler.postDelayed({
-                    node.refresh()
-                    val actual = node.text?.toString().orEmpty()
-                    onDone(true, actual == newText)
-                }, 80L)
-                return@postDelayed
-            }
-
-            try {
-                val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val savedClip = cm.primaryClip
-                cm.setPrimaryClip(ClipData.newPlainText("note-assist", newText))
-                node.refresh()
-                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                mainHandler.postDelayed({
-                    val sel = Bundle().apply {
-                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, oldLength)
-                    }
-                    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
-                    val pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                    mainHandler.postDelayed({
-                        try {
-                            if (savedClip != null) cm.setPrimaryClip(savedClip)
-                        } catch (_: Throwable) {
-                        }
-                        node.refresh()
-                        val actual = node.text?.toString().orEmpty()
-                        onDone(pasted, pasted && actual == newText)
-                    }, 150L)
-                }, 70L)
-            } catch (_: Throwable) {
-                onDone(false, false)
-            }
-        }, 70L)
     }
 }

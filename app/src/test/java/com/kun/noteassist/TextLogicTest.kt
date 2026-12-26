@@ -2,6 +2,8 @@ package com.kun.noteassist
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,6 +23,32 @@ class TextLogicTest {
         val hits = TextLogic.findInTexts(listOf("Abc abc ABC"), "abc", true)
         assertEquals(1, hits.size)
         assertEquals(TextLogic.Hit(0, 4, 7), hits[0])
+    }
+
+    @Test
+    fun regexSearchReplaceAndValidation() {
+        assertNull(TextLogic.validateQuery("\\d+", true))
+        assertNotNull(TextLogic.validateQuery("[unclosed", true))
+        assertNotNull(TextLogic.validateQuery("", false))
+
+        val texts = listOf("订单123 金额45.6元", "CODE: ab12")
+        val numHits = TextLogic.findInTexts(texts, "\\d+(?:\\.\\d+)?", false, useRegex = true)
+        assertEquals(3, numHits.size)
+
+        val replaced = TextLogic.replaceAll("Item-1, item-2, Item-3", "item-\\d", "X", false, useRegex = true)
+        assertEquals("X, X, X", replaced)
+
+        val replacedOne = TextLogic.replaceOne("a1 a2 a3", "a\\d", "Z", true, 1, useRegex = true)
+        assertEquals("a1 Z a3", replacedOne)
+
+        assertTrue(TextLogic.contains("Price: 99", "\\d+", false, useRegex = true))
+        assertFalse(TextLogic.contains("No digits", "\\d+", false, useRegex = true))
+
+        // Zero-length regex must not infinite-loop
+        val zeroLen = TextLogic.findInTexts(listOf("abc"), ".*", false, useRegex = true)
+        assertTrue(zeroLen.size <= 1)
+        val lookahead = TextLogic.findInTexts(listOf("abc"), "(?=b)", false, useRegex = true)
+        assertEquals(0, lookahead.size)
     }
 
     @Test
@@ -55,6 +83,14 @@ class TextLogicTest {
         val input = "• 苹果\n• 香蕉\n${TextLogic.DIVIDER}\n• 牛奶\n• 面包"
         val expected = "1. 苹果\n2. 香蕉\n${TextLogic.DIVIDER}\n1. 牛奶\n2. 面包"
         assertEquals(expected, TextLogic.formatNumbered(input))
+    }
+
+    @Test
+    fun smartDivider_adaptsBetween8And16() {
+        assertEquals(8, TextLogic.smartDivider("短行").length)
+        assertEquals(12, TextLogic.smartDivider("123456789012").length)
+        assertEquals(16, TextLogic.smartDivider("123456789012345678901234567890").length)
+        assertEquals(10, TextLogic.smartDivider("1234567890\n────────").length)
     }
 
     @Test

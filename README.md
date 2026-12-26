@@ -1,60 +1,71 @@
 # 小米笔记查找替换助手 (Notes Assist)
 
-一个**零第三方依赖、纯离线、无网络权限**的 Android 无障碍悬浮辅助工具，专为 **小米笔记（`com.miui.notes`）** 提供单篇查找定位、批量替换、撤销与符号化排版模板功能。
+一个**零第三方依赖、纯离线、无网络权限**的 Android 无障碍悬浮辅助工具，默认适配 **小米笔记（`com.miui.notes`）**，并支持多品牌笔记应用白名单与自定义包名。
 
-> 当前版本：**v2.3**（已实测于 Redmi K50 / HyperOS）
+[![CI & Release](https://github.com/MrKLLM/notes-assist/actions/workflows/ci-release.yml/badge.svg)](https://github.com/MrKLLM/notes-assist/actions/workflows/ci-release.yml)
+[![Release](https://img.shields.io/github/v/release/MrKLLM/notes-assist?color=1976D2)](https://github.com/MrKLLM/notes-assist/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-475569.svg)](LICENSE)
+
+> 当前版本：**v2.4.0** ｜ [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) ｜ [Gitee 镜像](https://gitee.com/mrkllm/notes-assist)
 
 ---
 
 ## 核心特性
 
-- **仅在小米笔记内出现**：只监听 `typeWindowStateChanged`（带 400ms 防抖与系统浮窗白名单过滤），切出小米笔记自动隐藏，日常刷视频/打游戏零打扰、极低功耗。
-- **紧凑可调悬浮面板**：
-  - 支持 **「迷你」单行悬浮条**（拖动不挡字，直接查看/编辑附近正文）；
-  - **「调节」** 支持自定义面板背景不透明度（35%–100%）和结果列表高度（可一键隐藏列表）；
-  - 展开面板时自动隐藏悬浮球。
-- **查找定位与安全替换**：
-  - **大号常用按钮**：「查找」「上一个」「下一个」独立成行，查找完成自动定位并滚到第 1 处；
-  - 跳转时短暂抑制输入法弹出（`softKeyboardController`），避免每次上下切换都顶起键盘挡住正文；
-  - 支持区分大小写、**撤销上次替换**，剪贴板降级写回时自动备份并恢复原剪贴板内容。
+- **多品牌笔记智能显隐**：内置小米笔记、华为备忘录、荣耀笔记、OPPO 便签、vivo 原子笔记、三星笔记、Obsidian、Notion 白名单预设，也支持手动添加任意包名；切出白名单应用自动隐藏（400ms 防抖）。
+- **查找定位与正则替换**：
+  - 大号主按钮行（「查找」「上一个」「下一个」），支持 **区分大小写 (`Aa`)** 与 **正则表达式 (`.*`)**（内置语法校验与零长匹配防护）；
+  - **最近搜索历史芯片**（最多 8 条离线保存，一键重查）；
+  - 匹配列表高亮当前命中项并自动滚动居中；修复「替换当前」后光标跳回第 1 处的问题；
+  - 「全替」增加 **两步确认**（首次点击统计命中数与区域数，3.5 秒内再点确认执行）。
+- **稳定写回与多步撤销**：
+  - 抽离统一 `TextWriter`，单处、批量替换与撤销全部支持 `ACTION_SET_TEXT` → 剪贴板降级写回（自动备份恢复原剪贴板）→ 读回校验；
+  - 升级 **15 步撤销栈 (`UndoStack`)**，按钮实时显示可撤销步数。
 - **符号化模板与快捷排版**：
-  - 内置通用纯文本符号模板（不依赖小米原生富文本属性，复制/同步永不丢失）；
-  - 智能短分割线 `smartDivider()`（默认 8 格 `────────`，仅在上一行更长时自动延长，上限 16 格）；
-  - 一键补前点 `• `、序号 `1. 2. 3.`、一键抓取当前笔记存为模板。
-- **极致轻量化与隐私安全**：
-  - 零第三方库、零 `INTERNET` 权限、纯原生 Android API；
-  - 编译后安装包仅约 **850 KB**。
+  - 模板支持 **在线编辑（改名/改内容）**、**JSON 导出到剪贴板** 与 **从剪贴板导入**；
+  - 自适应短分割线 `smartDivider()`（默认 8 格 `────────`，按上一行长度延长至最多 16 格）、一键加前点 `• `、加序号 `1. 2. 3.`。
+- **卡片式状态主界面**：零第三方 UI 库重构 `MainActivity`，集中展示运行状态徽章、权限引导、多品牌白名单开关与自定义包名管理。
+- **极致轻量化与隐私安全**：零第三方库、零 `INTERNET` 权限、纯原生 Android API。
 
 ---
 
 ## 安装与权限开启
 
-1. 从本仓库 **Releases** 页面下载最新的 `notes-assist-v2.3.apk` 并安装。
-2. Android 13/14+（含 HyperOS）侧载 APK 后若提示「受限设置」：
-   - 打开 **系统设置 → 应用设置 → 应用管理 → Notes Assist → 右上角 ⋮ → 允许受限设置**。
-3. 打开应用，依次授予：
-   - **无障碍服务**（用于仅在小米笔记内显示并读取/定位当前笔记文本）
-   - **悬浮窗权限**（用于显示可拖动查找面板）
-4. 打开小米笔记即可看到右侧悬浮球，详见 [使用指南.md](./使用指南.md)。
+1. 前往 [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) 或 [Gitee Releases](https://gitee.com/mrkllm/notes-assist/releases) 下载 `notes-assist-v2.4.0.apk` 并安装。
+2. Android 13/14+（含 HyperOS）侧载 APK 若提示「受限设置」：
+   - **系统设置 → 应用管理 → 笔记查找替换 → 右上角 ⋮ → 允许受限设置**。
+3. 打开应用，依次授予 **无障碍服务** 与 **悬浮窗权限**。
+4. 详见 [使用指南.md](./使用指南.md)。
 
 ---
 
-## 本地构建
+## 本地构建与 CI
 
 环境要求：JDK 17、Android SDK、Gradle 8.7。
 
 ```bash
-# 运行单元测试并编译 Debug APK
+# 运行单元测试（TextLogicTest / UndoStackTest）并编译 Debug APK
 gradle testDebugUnitTest assembleDebug
 ```
 
-输出路径：`app/build/outputs/apk/debug/app-debug.apk`
+Windows 下可直接双击运行 `build_apk.bat`（自动优先使用 `PATH` 中的 `gradle`，兼容 `_toolchain\gradle-8.7`）。
+
+GitHub Actions 会在每次推送 `main` 或 `v*` 标签时自动跑单测并构建 APK；推 `v*` 标签自动发布 GitHub Release。如需启用正式签名，请在仓库 **Settings → Secrets** 配置：`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`（未配置时默认产出 Debug APK）。
 
 ---
 
-## 仓库说明
+## 仓库结构
 
-- `app/`：Android 应用源码（Kotlin，零第三方依赖）
-- `使用指南.md`：详细的安装、权限设置与功能使用说明
-- `build_apk.bat`：Windows 本地一键构建脚本
+- `app/src/main/java/com/kun/noteassist/`
+  - `MainActivity.kt`：卡片式状态面板与多品牌白名单管理
+  - `NotesAccessibilityService.kt`：无障碍服务与动态白名单显隐
+  - `FloatingBallController.kt`：贴边半透明悬浮球控制器
+  - `NoteOverlay.kt`：双标签悬浮面板（查找替换 / 模板排版）
+  - `TextWriter.kt`：统一异步文本写回（含剪贴板降级与校验）
+  - `TextLogic.kt` / `UndoStack.kt`：纯 Kotlin 查找、正则、排版与多步撤销栈
+  - `AppWhitelistStore.kt` / `SearchHistoryStore.kt` / `TemplateStore.kt`：本地持久化仓库
+  - `TargetScanner.kt`：节点树采集与调试导出
+- `app/src/test/`：JVM 单元测试（`TextLogicTest`、`UndoStackTest`）
+- `使用指南.md`：详细的安装、权限设置与使用说明
+- `CHANGELOG.md`：版本更新日志
 - **License**：[MIT](./LICENSE)

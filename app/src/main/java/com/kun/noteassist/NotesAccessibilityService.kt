@@ -23,11 +23,6 @@ class NotesAccessibilityService : AccessibilityService() {
         const val KEY_ONLY_IN_NOTES = "only_in_notes"
         private const val HIDE_DEBOUNCE_MS = 400L
 
-        private val NOTE_PACKAGES = setOf(
-            "com.miui.notes",
-            "com.xiaomi.notes"
-        )
-
         private val TRANSIENT_PACKAGES = setOf(
             "com.android.systemui",
             "android",
@@ -46,6 +41,7 @@ class NotesAccessibilityService : AccessibilityService() {
     }
 
     private var overlay: NoteOverlay? = null
+    private lateinit var whitelistStore: AppWhitelistStore
     private var imePackages: Set<String> = emptySet()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val delayedHideRunnable = Runnable {
@@ -56,7 +52,7 @@ class NotesAccessibilityService : AccessibilityService() {
         }
         if (!isOnlyInNotesMode()) return@Runnable
         val topPkg = currentForegroundAppPackage()
-        if (topPkg.isNotEmpty() && topPkg !in NOTE_PACKAGES) {
+        if (topPkg.isNotEmpty() && !whitelistStore.isAllowed(topPkg)) {
             overlay?.hidePanel()
             overlay?.hideBall()
         }
@@ -65,7 +61,19 @@ class NotesAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        whitelistStore = AppWhitelistStore(this)
         imePackages = loadImePackages()
+        syncBallVisibility()
+    }
+
+    fun getWhitelistStore(): AppWhitelistStore {
+        if (!this::whitelistStore.isInitialized) {
+            whitelistStore = AppWhitelistStore(this)
+        }
+        return whitelistStore
+    }
+
+    fun notifyWhitelistChanged() {
         syncBallVisibility()
     }
 
@@ -82,14 +90,14 @@ class NotesAccessibilityService : AccessibilityService() {
             return
         }
 
+        val store = getWhitelistStore()
         val topPkg = currentForegroundAppPackage()
         val effectivePkg = topPkg.ifEmpty { pkg }
 
-        if (effectivePkg in NOTE_PACKAGES || pkg in NOTE_PACKAGES) {
+        if (store.isAllowed(effectivePkg) || store.isAllowed(pkg)) {
             mainHandler.removeCallbacks(delayedHideRunnable)
             ensureOverlay().showBall()
         } else {
-            // 防抖：等待短暂时间再二次确认顶层应用，避免偶发弹窗/切换闪烁导致自动关闭
             mainHandler.removeCallbacks(delayedHideRunnable)
             mainHandler.postDelayed(delayedHideRunnable, HIDE_DEBOUNCE_MS)
         }
@@ -175,7 +183,7 @@ class NotesAccessibilityService : AccessibilityService() {
             return
         }
         val activePkg = currentForegroundAppPackage()
-        if (activePkg in NOTE_PACKAGES) {
+        if (getWhitelistStore().isAllowed(activePkg)) {
             ensureOverlay().showBall()
         } else {
             overlay?.hidePanel()
@@ -185,6 +193,7 @@ class NotesAccessibilityService : AccessibilityService() {
 
     private fun currentForegroundAppPackage(): String {
         val self = packageName
+        val store = getWhitelistStore()
         try {
             val winList = windows ?: emptyList()
             val apps = winList
@@ -196,15 +205,14 @@ class NotesAccessibilityService : AccessibilityService() {
                         else -> 0
                     }
                 }
-            // 如果窗口栈里同时有小米笔记（例如刚点开悬浮窗/弹窗导致 active 短暂变化），优先判定仍在笔记内
-            val hasNotesWindow = apps.any { it.root?.packageName?.toString().orEmpty() in NOTE_PACKAGES }
+            val matchedWindowPkg = apps.mapNotNull { it.root?.packageName?.toString() }.firstOrNull { store.isAllowed(it) }
             val topApp = apps.firstOrNull { win ->
                 val pkg = win.root?.packageName?.toString().orEmpty()
                 pkg.isNotEmpty() && pkg != self && pkg !in TRANSIENT_PACKAGES && pkg !in imePackages
             }
             val topPkg = topApp?.root?.packageName?.toString().orEmpty()
-            if (topPkg in NOTE_PACKAGES) return topPkg
-            if (hasNotesWindow && topPkg.isEmpty()) return NOTE_PACKAGES.first()
+            if (store.isAllowed(topPkg)) return topPkg
+            if (matchedWindowPkg != null && topPkg.isEmpty()) return matchedWindowPkg
             if (topPkg.isNotEmpty()) return topPkg
         } catch (_: Throwable) {
         }

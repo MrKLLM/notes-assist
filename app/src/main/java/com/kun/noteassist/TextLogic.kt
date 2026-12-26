@@ -20,8 +20,54 @@ object TextLogic {
         return if (low.length == s.length) low else s
     }
 
-    fun findInTexts(texts: List<String>, query: String, caseSensitive: Boolean): List<Hit> {
+    fun validateQuery(query: String, useRegex: Boolean): String? {
+        if (query.isEmpty()) return "请先输入查找词"
+        if (!useRegex) return null
+        return try {
+            Regex(query)
+            null
+        } catch (e: Exception) {
+            "正则语法有误：${e.message?.lineSequence()?.firstOrNull().orEmpty()}"
+        }
+    }
+
+    private fun compileRegex(query: String, caseSensitive: Boolean): Regex? {
+        if (query.isEmpty()) return null
+        return try {
+            if (caseSensitive) Regex(query) else Regex(query, RegexOption.IGNORE_CASE)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun findInTexts(
+        texts: List<String>,
+        query: String,
+        caseSensitive: Boolean,
+        useRegex: Boolean = false
+    ): List<Hit> {
         if (query.isEmpty()) return emptyList()
+        if (useRegex) {
+            val regex = compileRegex(query, caseSensitive) ?: return emptyList()
+            val result = ArrayList<Hit>()
+            for ((index, raw) in texts.withIndex()) {
+                if (raw.isEmpty()) continue
+                var m = regex.find(raw, 0)
+                while (m != null) {
+                    val start = m.range.first
+                    val end = (m.range.last + 1).coerceAtLeast(start)
+                    if (end > start) {
+                        result.add(Hit(index, start, end))
+                        if (result.size >= MAX_MATCHES) return result
+                    }
+                    val nextStart = if (end > start) end else start + 1
+                    if (nextStart > raw.length) break
+                    m = regex.find(raw, nextStart)
+                }
+            }
+            return result
+        }
+
         val needle = if (caseSensitive) query else query.lowercase()
         if (needle.isEmpty()) return emptyList()
 
@@ -41,8 +87,23 @@ object TextLogic {
         return result
     }
 
-    fun replaceAll(text: String, query: String, replacement: String, caseSensitive: Boolean): String {
+    fun replaceAll(
+        text: String,
+        query: String,
+        replacement: String,
+        caseSensitive: Boolean,
+        useRegex: Boolean = false
+    ): String {
         if (query.isEmpty() || text.isEmpty()) return text
+        if (useRegex) {
+            val regex = compileRegex(query, caseSensitive) ?: return text
+            return try {
+                regex.replace(text) { replacement }
+            } catch (_: Exception) {
+                text
+            }
+        }
+
         val needle = if (caseSensitive) query else query.lowercase()
         if (needle.isEmpty()) return text
 
@@ -65,9 +126,30 @@ object TextLogic {
         query: String,
         replacement: String,
         caseSensitive: Boolean,
-        occurrence: Int
+        occurrence: Int,
+        useRegex: Boolean = false
     ): String {
         if (query.isEmpty() || text.isEmpty() || occurrence < 0) return text
+        if (useRegex) {
+            val regex = compileRegex(query, caseSensitive) ?: return text
+            var count = 0
+            var m = regex.find(text, 0)
+            while (m != null) {
+                val start = m.range.first
+                val end = (m.range.last + 1).coerceAtLeast(start)
+                if (end > start) {
+                    if (count == occurrence) {
+                        return text.substring(0, start) + replacement + text.substring(end)
+                    }
+                    count++
+                }
+                val nextStart = if (end > start) end else start + 1
+                if (nextStart > text.length) break
+                m = regex.find(text, nextStart)
+            }
+            return text
+        }
+
         val needle = if (caseSensitive) query else query.lowercase()
         if (needle.isEmpty()) return text
 
@@ -85,8 +167,17 @@ object TextLogic {
         }
     }
 
-    fun contains(text: String, query: String, caseSensitive: Boolean): Boolean {
+    fun contains(
+        text: String,
+        query: String,
+        caseSensitive: Boolean,
+        useRegex: Boolean = false
+    ): Boolean {
         if (query.isEmpty() || text.isEmpty()) return false
+        if (useRegex) {
+            val regex = compileRegex(query, caseSensitive) ?: return false
+            return regex.containsMatchIn(text)
+        }
         val needle = if (caseSensitive) query else query.lowercase()
         if (needle.isEmpty()) return false
         val hay = if (caseSensitive) text else fold(text)
