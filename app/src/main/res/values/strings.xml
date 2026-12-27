@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">笔记查找替换</string>
     <string name="service_label">笔记查找替换助手</string>
-    <string name="service_desc">在小米笔记等备忘录中提供单篇查找定位、替换撤销、符号化模板与快捷排版功能，全程离线不联网。</string>
+    <string name="service_desc">在安卓主流手机笔记与备忘录中提供单篇查找定位、替换撤销、符号化模板与快捷排版功能，全程离线不联网。</string>
 </resources>

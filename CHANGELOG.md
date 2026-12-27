@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v2.4.1 (2026-12-27)
+- **优化：多品牌安卓笔记文案与兼容性说明** — 更新应用内无障碍服务描述、主界面使用提示、README 与使用指南，覆盖主流安卓 ROM 受限设置与保活说明，并明确原生编辑框与 WebView/富文本块编辑器、分段懒加载笔记的兼容性边界。
+
 ## v2.4.0 (2026-12-26)
 - **重构：模块化拆分** — 从 1,340 行 `NoteOverlay.kt` 拆离 `FloatingBallController.kt` 与 `TextWriter.kt`，新增 `UndoStack.kt`、`AppWhitelistStore.kt`、`SearchHistoryStore.kt`。
 - **修复：批量写回与撤销稳定性** — 全部替换与撤销统一走 `TextWriter.applyBatchAsync`，支持剪贴板降级写回（自动备份恢复）与读回校验；升级为 **15 步撤销栈** 并实时显示步数。

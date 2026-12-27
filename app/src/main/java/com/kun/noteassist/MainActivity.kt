@@ -139,7 +139,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         titleRow.addView(TextView(this).apply {
-            text = "v2.4.0"
+            text = "v2.4.1"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFFE3F2FD.toInt())
@@ -331,13 +331,13 @@ class MainActivity : Activity() {
 
         // 5. Usage Guide Card
         val guideCard = buildCard()
-        guideCard.addView(sectionTitle("HyperOS / Android 14 使用提示"))
+        guideCard.addView(sectionTitle("使用与多机型兼容提示"))
         guideCard.addView(TextView(this).apply {
-            text = "1. 若提示「受限设置」无法开无障碍：长按应用图标 → 应用信息 → 右上角 ⋮ → 允许受限设置。\n" +
-                "2. 开启权限后打开白名单笔记，边缘自动出现半透明「查」字滑块。\n" +
-                "3. 查找替换支持正则、搜索历史、多步撤销；全部替换需连续点两次确认。\n" +
-                "4. 模板排版支持在线编辑、JSON 导入/导出，以及智能 8–16 格分割线。\n" +
-                "5. 防杀后台：应用信息 → 省电策略 → 设为「无限制」。"
+            text = "1. Android 13/14+ 侧载若提示「受限设置」：长按应用图标 → 应用信息 → 右上角 ⋮ → 允许受限设置。\n" +
+                "2. 默认勾选小米笔记，可在上方一键开启华为、荣耀、OPPO、vivo、三星、Obsidian、Notion 或添加自定义包名。\n" +
+                "3. 原生文本编辑框支持完整查找、定位、替换、模板与多步撤销；富文本块/WebView 编辑器（如 Obsidian/Notion/部分新版手写块笔记）可能仅支持查找，或替换后覆盖原有富文本格式；超长分段加载笔记仅扫描已加载段落。\n" +
+                "4. 查找替换支持正则、搜索历史与 15 步撤销；全替需 3.5 秒内再点确认；模板支持在线编辑与 JSON 导入/导出。\n" +
+                "5. 防杀后台：在系统应用信息中将省电策略设为「无限制」并允许后台运行。"
             textSize = 12.5f
             setTextColor(0xFF475569.toInt())
             setLineSpacing(dp(4).toFloat(), 1f)

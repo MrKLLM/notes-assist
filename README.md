@@ -1,12 +1,12 @@
-# 小米笔记查找替换助手 (Notes Assist)
+# 安卓笔记查找替换助手 (Notes Assist)
 
-一个**零第三方依赖、纯离线、无网络权限**的 Android 无障碍悬浮辅助工具，默认适配 **小米笔记（`com.miui.notes`）**，并支持多品牌笔记应用白名单与自定义包名。
+一个**零第三方依赖、纯离线、无网络权限**的 Android 无障碍悬浮辅助工具，支持主流安卓手机笔记应用（内置小米、华为、荣耀、OPPO、vivo、三星、Obsidian、Notion 预设，默认勾选小米笔记）及自定义包名。
 
 [![CI & Release](https://github.com/MrKLLM/notes-assist/actions/workflows/ci-release.yml/badge.svg)](https://github.com/MrKLLM/notes-assist/actions/workflows/ci-release.yml)
 [![Release](https://img.shields.io/github/v/release/MrKLLM/notes-assist?color=1976D2)](https://github.com/MrKLLM/notes-assist/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-475569.svg)](LICENSE)
 
-> 当前版本：**v2.4.0** ｜ [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) ｜ [Gitee 镜像](https://gitee.com/mrkllm/notes-assist)
+> 当前版本：**v2.4.1** ｜ [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) ｜ [Gitee 镜像](https://gitee.com/mrkllm/notes-assist)
 
 ---
 
@@ -31,11 +31,21 @@
 
 ## 安装与权限开启
 
-1. 前往 [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) 或 [Gitee Releases](https://gitee.com/mrkllm/notes-assist/releases) 下载 `notes-assist-v2.4.0.apk` 并安装。
-2. Android 13/14+（含 HyperOS）侧载 APK 若提示「受限设置」：
+1. 前往 [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) 或 [Gitee Releases](https://gitee.com/mrkllm/notes-assist/releases) 下载 `notes-assist-v2.4.1.apk` 并安装。
+2. Android 13/14+（含 HyperOS / 鸿蒙 / ColorOS / OriginOS / One UI）侧载 APK 若提示「受限设置」：
    - **系统设置 → 应用管理 → 笔记查找替换 → 右上角 ⋮ → 允许受限设置**。
 3. 打开应用，依次授予 **无障碍服务** 与 **悬浮窗权限**。
 4. 详见 [使用指南.md](./使用指南.md)。
+
+---
+
+## 多机型与编辑器兼容性说明
+
+- **完整支持**：使用标准原生 `EditText` / 可编辑节点的笔记应用（如小米笔记及多数国产系统便签/备忘录纯文本编辑模式）支持查找、定位、替换、全替、模板插入与 15 步撤销。
+- **部分受限场景**：
+  - WebView / 自绘 / 富文本块编辑器（如 Obsidian、Notion、部分新版富文本或手写块笔记）可能仅支持只读查找、无法精准选中，或替换后覆盖原有富文本格式（加粗、颜色、待办框等）；
+  - 采用分段懒加载的超长笔记仅扫描当前已加载进无障碍树的段落；
+  - 各品牌安卓 ROM 建议关闭省电限制并允许后台运行，防止无障碍服务被系统清理。
 
 ---
 
