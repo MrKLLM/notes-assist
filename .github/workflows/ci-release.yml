@@ -61,9 +61,31 @@ jobs:
         with:
           name: notes-assist-${{ steps.meta.outputs.version }}
           path: notes-assist-${{ steps.meta.outputs.version }}.apk
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 - <<'PY'
+          import os, re
+          tag = os.environ["GITHUB_REF_NAME"]
+          out_path = os.path.join(os.environ["RUNNER_TEMP"], "release-notes.md")
+          notes = ""
+          if os.path.isfile("CHANGELOG.md"):
+              txt = open("CHANGELOG.md", "r", encoding="utf-8").read()
+              m = re.search(rf"(^##\s+{re.escape(tag)}(?:\b[^\n]*)?\n.*?)(?=^##\s+|\Z)", txt, re.M | re.S)
+              if m:
+                  notes = m.group(1).strip()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              if notes:
+                  open(out_path, "w", encoding="utf-8").write(notes + "\n")
+                  fh.write("has_notes=true\n")
+              else:
+                  fh.write("has_notes=false\n")
+          PY
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: notes-assist-${{ steps.meta.outputs.version }}.apk
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.has_notes == 'true' && format('{0}/release-notes.md', runner.temp) || '' }}
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
