@@ -2,18 +2,21 @@ package com.kun.noteassist
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 
 /**
- * 无障碍服务（v2.2 稳定显隐版）：
- * - 以 windows 列表中真正的顶层 TYPE_APPLICATION 窗口为准，避免被弹窗/输入法/系统悬浮条误判而自动隐藏；
- * - 隐藏增加 400ms 防抖：切出小米笔记才隐藏，打开面板或点笔记空白/编辑态切换不会自己关掉；
- * - 只要处于小米笔记内（无论有没有光标），悬浮球都会稳定显示。
+ * 无障碍服务：
+ * - 统一委托 [ForegroundPolicy] 基于真实窗口栈、图层、尺寸与亮屏状态判定是否处于白名单笔记内；
+ * - 绝不盲信后台 Toast/提醒/速记条发出的 event.packageName；
+ * - 隐藏防抖不会在连续事件下被反复重置饿死，非笔记窗口（含 root 为空的窗口）会稳定隐藏。
  */
 class NotesAccessibilityService : AccessibilityService() {
 
@@ -22,16 +25,7 @@ class NotesAccessibilityService : AccessibilityService() {
         const val KEY_BALL_ENABLED = "ball_visible"
         const val KEY_ONLY_IN_NOTES = "only_in_notes"
         private const val HIDE_DEBOUNCE_MS = 400L
-
-        private val TRANSIENT_PACKAGES = setOf(
-            "com.android.systemui",
-            "android",
-            "com.miui.securitycenter",
-            "com.lbe.security.miui",
-            "com.miui.contentextension",
-            "com.miui.touchassistant",
-            "com.xiaomi.misettings"
-        )
+        private const val SHOW_VERIFY_DELAY_MS = 220L
 
         @Volatile
         var instance: NotesAccessibilityService? = null
@@ -44,17 +38,36 @@ class NotesAccessibilityService : AccessibilityService() {
     private lateinit var whitelistStore: AppWhitelistStore
     private var imePackages: Set<String> = emptySet()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var hidePending: Boolean = false
+
     private val delayedHideRunnable = Runnable {
+        hidePending = false
         if (!isBallEnabled()) {
-            overlay?.hidePanel()
-            overlay?.hideBall()
+            overlay?.hideAll()
             return@Runnable
         }
         if (!isOnlyInNotesMode()) return@Runnable
-        val topPkg = currentForegroundAppPackage()
-        if (topPkg.isNotEmpty() && !whitelistStore.isAllowed(topPkg)) {
-            overlay?.hidePanel()
-            overlay?.hideBall()
+        val evaluation = evaluateCurrentOnlyInNotes()
+        if (evaluation.decision != ForegroundPolicy.Decision.SHOW) {
+            overlay?.hideAll()
+        }
+    }
+
+    private val verifyShowRunnable = Runnable {
+        if (!isBallEnabled()) {
+            overlay?.hideAll()
+            return@Runnable
+        }
+        if (!isOnlyInNotesMode()) {
+            if (isScreenInteractive()) ensureOverlay().showBall()
+            return@Runnable
+        }
+        val evaluation = evaluateCurrentOnlyInNotes()
+        if (evaluation.decision == ForegroundPolicy.Decision.SHOW) {
+            cancelPendingHide()
+            ensureOverlay().showBall()
+        } else if (isOverlayVisible()) {
+            scheduleHideIfNeeded()
         }
     }
 
@@ -77,29 +90,77 @@ class NotesAccessibilityService : AccessibilityService() {
         syncBallVisibility()
     }
 
+    fun notifyAppForegroundChanged() {
+        syncBallVisibility()
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isEmpty() || pkg == packageName) return
-        if (pkg in TRANSIENT_PACKAGES || pkg in imePackages) return
-        if (!isBallEnabled()) return
+        if (event == null) return
+        val eventType = event.eventType
+        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            return
+        }
+
+        if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        ) {
+            val relevantMask = AccessibilityEvent.WINDOWS_CHANGE_ADDED or
+                AccessibilityEvent.WINDOWS_CHANGE_REMOVED or
+                AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or
+                AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or
+                AccessibilityEvent.WINDOWS_CHANGE_LAYER or
+                AccessibilityEvent.WINDOWS_CHANGE_PIP
+            if (event.windowChanges != 0 && (event.windowChanges and relevantMask) == 0) {
+                return
+            }
+        }
+
+        if (!isBallEnabled()) {
+            cancelPendingHide()
+            mainHandler.removeCallbacks(verifyShowRunnable)
+            overlay?.hideAll()
+            return
+        }
 
         if (!isOnlyInNotesMode()) {
-            mainHandler.removeCallbacks(delayedHideRunnable)
+            cancelPendingHide()
+            mainHandler.removeCallbacks(verifyShowRunnable)
+            if (isScreenInteractive()) {
+                ensureOverlay().showBall()
+            } else {
+                overlay?.hideAll()
+            }
+            return
+        }
+
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val eventPkg = event.packageName?.toString().orEmpty()
+            if (eventPkg == packageName && !MainActivity.isInForeground) return
+            if (eventPkg.isNotEmpty() && eventPkg in imePackages) return
+        }
+
+        val evaluation = evaluateCurrentOnlyInNotes()
+        if (evaluation.decision == ForegroundPolicy.Decision.SHOW) {
+            cancelPendingHide()
+            mainHandler.removeCallbacks(verifyShowRunnable)
             ensureOverlay().showBall()
             return
         }
 
-        val store = getWhitelistStore()
-        val topPkg = currentForegroundAppPackage()
-        val effectivePkg = topPkg.ifEmpty { pkg }
-
-        if (store.isAllowed(effectivePkg) || store.isAllowed(pkg)) {
-            mainHandler.removeCallbacks(delayedHideRunnable)
-            ensureOverlay().showBall()
-        } else {
-            mainHandler.removeCallbacks(delayedHideRunnable)
-            mainHandler.postDelayed(delayedHideRunnable, HIDE_DEBOUNCE_MS)
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val eventPkg = event.packageName?.toString().orEmpty()
+            val eventClass = event.className?.toString().orEmpty()
+            if (getWhitelistStore().isAllowed(eventPkg) &&
+                !ForegroundPolicy.isTransientEventClass(eventClass)
+            ) {
+                mainHandler.removeCallbacks(verifyShowRunnable)
+                mainHandler.postDelayed(verifyShowRunnable, SHOW_VERIFY_DELAY_MS)
+            }
+        }
+        if (isOverlayVisible()) {
+            scheduleHideIfNeeded()
         }
     }
 
@@ -128,12 +189,37 @@ class NotesAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        hidePending = false
         restoreKeyboardMode()
         mainHandler.removeCallbacksAndMessages(null)
         overlay?.destroy()
         overlay = null
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    private fun cancelPendingHide() {
+        hidePending = false
+        mainHandler.removeCallbacks(delayedHideRunnable)
+    }
+
+    private fun scheduleHideIfNeeded() {
+        if (!hidePending) {
+            hidePending = true
+            mainHandler.postDelayed(delayedHideRunnable, HIDE_DEBOUNCE_MS)
+        }
+    }
+
+    private fun isOverlayVisible(): Boolean =
+        overlay?.isBallShown() == true || overlay?.isPanelShown() == true
+
+    private fun isScreenInteractive(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isInteractive ?: true
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     private fun loadImePackages(): Set<String> {
@@ -172,51 +258,123 @@ class NotesAccessibilityService : AccessibilityService() {
     fun isBallVisible(): Boolean = overlay?.isBallShown() == true
 
     private fun syncBallVisibility() {
-        mainHandler.removeCallbacks(delayedHideRunnable)
+        cancelPendingHide()
+        mainHandler.removeCallbacks(verifyShowRunnable)
         if (!isBallEnabled()) {
-            overlay?.hidePanel()
-            overlay?.hideBall()
+            overlay?.hideAll()
             return
         }
         if (!isOnlyInNotesMode()) {
-            ensureOverlay().showBall()
+            if (isScreenInteractive()) {
+                ensureOverlay().showBall()
+            } else {
+                overlay?.hideAll()
+            }
             return
         }
-        val activePkg = currentForegroundAppPackage()
-        if (getWhitelistStore().isAllowed(activePkg)) {
+        if (evaluateCurrentOnlyInNotes().decision == ForegroundPolicy.Decision.SHOW) {
             ensureOverlay().showBall()
         } else {
-            overlay?.hidePanel()
-            overlay?.hideBall()
+            overlay?.hideAll()
         }
     }
 
-    private fun currentForegroundAppPackage(): String {
-        val self = packageName
-        val store = getWhitelistStore()
+    private fun evaluateCurrentOnlyInNotes(): ForegroundPolicy.Evaluation {
+        val dm = resources.displayMetrics
+        return ForegroundPolicy.evaluateOnlyInNotes(
+            windows = collectWindowSnapshots(),
+            allowedPackages = getWhitelistStore().allowedPackages(),
+            selfPackage = packageName,
+            imePackages = imePackages,
+            screenWidth = dm.widthPixels,
+            screenHeight = dm.heightPixels,
+            isInteractive = isScreenInteractive(),
+            isSelfActivityInForeground = MainActivity.isInForeground,
+            currentlyVisible = isOverlayVisible()
+        )
+    }
+
+    private fun collectWindowSnapshots(): List<ForegroundPolicy.WindowSnapshot> {
+        val result = ArrayList<ForegroundPolicy.WindowSnapshot>()
+        val rect = Rect()
         try {
             val winList = windows ?: emptyList()
-            val apps = winList
-                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                .sortedByDescending {
-                    when {
-                        it.isActive -> 2
-                        it.isFocused -> 1
-                        else -> 0
+            if (winList.isNotEmpty()) {
+                for (win in winList) {
+                    val type = win.type
+                    val active = win.isActive
+                    val focused = win.isFocused
+                    val needPkg = type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                        ((type == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                            type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) &&
+                            (active || focused))
+                    val pkg = if (needPkg) win.root?.packageName?.toString().orEmpty() else ""
+                    win.getBoundsInScreen(rect)
+                    val isPip = try {
+                        win.isInPictureInPictureMode
+                    } catch (_: Throwable) {
+                        false
                     }
+                    result.add(
+                        ForegroundPolicy.WindowSnapshot(
+                            packageName = pkg,
+                            type = type,
+                            isActive = active,
+                            isFocused = focused,
+                            layer = win.layer,
+                            width = rect.width(),
+                            height = rect.height(),
+                            isInPictureInPicture = isPip
+                        )
+                    )
                 }
-            val matchedWindowPkg = apps.mapNotNull { it.root?.packageName?.toString() }.firstOrNull { store.isAllowed(it) }
-            val topApp = apps.firstOrNull { win ->
-                val pkg = win.root?.packageName?.toString().orEmpty()
-                pkg.isNotEmpty() && pkg != self && pkg !in TRANSIENT_PACKAGES && pkg !in imePackages
+                return result
             }
-            val topPkg = topApp?.root?.packageName?.toString().orEmpty()
-            if (store.isAllowed(topPkg)) return topPkg
-            if (matchedWindowPkg != null && topPkg.isEmpty()) return matchedWindowPkg
-            if (topPkg.isNotEmpty()) return topPkg
         } catch (_: Throwable) {
         }
-        return ""
+
+        try {
+            val activeRoot = rootInActiveWindow ?: return result
+            val pkg = activeRoot.packageName?.toString().orEmpty()
+            if (pkg.isEmpty()) return result
+            val activeWin = activeRoot.window
+            if (activeWin != null) {
+                activeWin.getBoundsInScreen(rect)
+                val isPip = try {
+                    activeWin.isInPictureInPictureMode
+                } catch (_: Throwable) {
+                    false
+                }
+                result.add(
+                    ForegroundPolicy.WindowSnapshot(
+                        packageName = pkg,
+                        type = activeWin.type,
+                        isActive = activeWin.isActive,
+                        isFocused = activeWin.isFocused,
+                        layer = activeWin.layer,
+                        width = rect.width(),
+                        height = rect.height(),
+                        isInPictureInPicture = isPip
+                    )
+                )
+            } else {
+                val dm = resources.displayMetrics
+                result.add(
+                    ForegroundPolicy.WindowSnapshot(
+                        packageName = pkg,
+                        type = ForegroundPolicy.WINDOW_TYPE_APPLICATION,
+                        isActive = true,
+                        isFocused = true,
+                        layer = 0,
+                        width = dm.widthPixels,
+                        height = dm.heightPixels,
+                        isInPictureInPicture = false
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        return result
     }
 
     /**

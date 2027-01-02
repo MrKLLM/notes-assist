@@ -53,7 +53,7 @@ class FloatingBallController(
 
     fun show() {
         if (ball != null) {
-            if (!hiddenForPanel) {
+            if (!hiddenForPanel && ball?.visibility != View.VISIBLE) {
                 ball?.visibility = View.VISIBLE
                 wake()
                 scheduleDim()

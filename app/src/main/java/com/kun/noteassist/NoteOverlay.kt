@@ -132,8 +132,7 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
 
     fun destroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        hidePanel()
-        hideBall()
+        hideAll()
     }
 
     private fun cardBackground(alphaPercent: Int): GradientDrawable {
@@ -174,12 +173,20 @@ class NoteOverlay(private val service: NotesAccessibilityService) {
 
     fun isBallShown(): Boolean = ballController.isShown()
 
+    fun isPanelShown(): Boolean = panelRoot != null
+
     fun showBall() {
         ballController.show()
     }
 
     fun hideBall() {
         ballController.hide()
+    }
+
+    fun hideAll() {
+        hideBall()
+        hidePanel()
+        ballController.setHiddenForPanel(false)
     }
 
     // ---------------- 面板 ----------------

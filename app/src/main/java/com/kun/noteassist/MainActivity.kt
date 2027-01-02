@@ -28,6 +28,12 @@ import kotlin.math.max
  */
 class MainActivity : Activity() {
 
+    companion object {
+        @Volatile
+        var isInForeground: Boolean = false
+            private set
+    }
+
     private lateinit var whitelistStore: AppWhitelistStore
     private lateinit var statusBadgeView: TextView
     private lateinit var accStateView: TextView
@@ -47,8 +53,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        isInForeground = true
+        NotesAccessibilityService.instance?.notifyAppForegroundChanged()
         refreshStatus()
         renderWhitelistChips()
+    }
+
+    override fun onPause() {
+        isInForeground = false
+        super.onPause()
+        NotesAccessibilityService.instance?.notifyAppForegroundChanged()
     }
 
     private fun dp(v: Int): Int = if (v == 0) 0 else max(1, (v * resources.displayMetrics.density).toInt())
