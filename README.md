@@ -6,7 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/MrKLLM/notes-assist?color=1976D2)](https://github.com/MrKLLM/notes-assist/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-475569.svg)](LICENSE)
 
-> 当前版本：**v2.4.1** ｜ [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) ｜ [Gitee 镜像](https://gitee.com/mrkllm/notes-assist)
+> 当前版本：**v2.4.2** ｜ [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) ｜ [Gitee 镜像](https://gitee.com/mrkllm/notes-assist)
 
 ---
 
@@ -31,7 +31,7 @@
 
 ## 安装与权限开启
 
-1. 前往 [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) 或 [Gitee Releases](https://gitee.com/mrkllm/notes-assist/releases) 下载 `notes-assist-v2.4.1.apk` 并安装。
+1. 前往 [GitHub Releases](https://github.com/MrKLLM/notes-assist/releases) 或 [Gitee Releases](https://gitee.com/mrkllm/notes-assist/releases) 下载 `notes-assist-v2.4.2.apk` 并安装。
 2. Android 13/14+（含 HyperOS / 鸿蒙 / ColorOS / OriginOS / One UI）侧载 APK 若提示「受限设置」：
    - **系统设置 → 应用管理 → 笔记查找替换 → 右上角 ⋮ → 允许受限设置**。
 3. 打开应用，依次授予 **无障碍服务** 与 **悬浮窗权限**。
@@ -72,10 +72,10 @@ GitHub Actions 会在每次推送 `main` 或 `v*` 标签时自动跑单测并构
   - `FloatingBallController.kt`：贴边半透明悬浮球控制器
   - `NoteOverlay.kt`：双标签悬浮面板（查找替换 / 模板排版）
   - `TextWriter.kt`：统一异步文本写回（含剪贴板降级与校验）
-  - `TextLogic.kt` / `UndoStack.kt`：纯 Kotlin 查找、正则、排版与多步撤销栈
+  - `ForegroundPolicy.kt` / `TextLogic.kt` / `UndoStack.kt`：纯 Kotlin 前台判定、查找、正则、排版与多步撤销栈
   - `AppWhitelistStore.kt` / `SearchHistoryStore.kt` / `TemplateStore.kt`：本地持久化仓库
   - `TargetScanner.kt`：节点树采集与调试导出
-- `app/src/test/`：JVM 单元测试（`TextLogicTest`、`UndoStackTest`）
+- `app/src/test/`：JVM 单元测试（`ForegroundPolicyTest`、`TextLogicTest`、`UndoStackTest`）
 - `使用指南.md`：详细的安装、权限设置与使用说明
 - `CHANGELOG.md`：版本更新日志
 - **License**：[MIT](./LICENSE)

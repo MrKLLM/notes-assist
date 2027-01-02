@@ -153,7 +153,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         titleRow.addView(TextView(this).apply {
-            text = "v2.4.1"
+            text = "v2.4.2"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFFE3F2FD.toInt())
